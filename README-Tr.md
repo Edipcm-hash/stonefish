@@ -30,6 +30,21 @@ yükleyicisi. CUDA yoksa `--no-default-features` her şeyi CPU'da çalıştırı
 
 ## v2.0 — neler değişti
 
+| RTX 5070'te ölçülen | v1.0 | v2.0 | Değişim |
+|---|---|---|---|
+| 222 M eğitim adımı (batch 4 × accum 16, ctx 512) | 3,10 s · 10.561 tok/s | **1,94 s · 16.896 tok/s** | **1,6×** |
+| 90 saniyelik demo (1,78 M model) | 392.051 tok/s | **507.211 tok/s** | 1,29× |
+| Üretim, 400 token | ~142 tok/s | **194 tok/s** | 1,37× |
+| Üretim, 900 token (512 bağlamı aşınca) | ~0,4 tok/s | **43,8 tok/s** | **~100×** |
+| Doğrulama BPC, 8 batch (belgelenen komut) | 0.6064 | 0.6064 | değişmedi |
+| Doğrulama BPC, tam 2,05 M token | 0.6972 | 0.6972 | değişmedi (aynı ağırlıklar) |
+| Testler | 75 | **80** | +5 |
+| CUDA toolkit olmayan makinede `demo` | panic | **CPU'ya düşüyor** | düzeltildi |
+
+BPC satırlarının değişmemesi bilinçli: v2.0 *kodun nasıl eğittiğini ve çalıştığını*
+düzeltiyor, yayınlanan ağırlıkları değiştirmiyor. Sayılar ve komutlar:
+[docs/v2/BENCH.md](docs/v2/BENCH.md).
+
 Yayınlanan ağacın incelemesi üç eğitim hatası ve birkaç çökme yolu buldu; hepsi
 düzeltildi ve regresyon testleriyle kilitlendi (ayrıntı: [REVIEW](docs/v2/REVIEW.md),
 [ölçümler](docs/v2/BENCH.md), [iddia doğrulama](docs/v2/EVAL.md)):

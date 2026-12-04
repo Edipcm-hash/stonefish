@@ -31,6 +31,20 @@ everything on the CPU.
 
 ## v2.0 — what changed
 
+| Measured on the RTX 5070 | v1.0 | v2.0 | Change |
+|---|---|---|---|
+| 222 M training step (batch 4 × accum 16, ctx 512) | 3.10 s · 10,561 tok/s | **1.94 s · 16,896 tok/s** | **1.6×** |
+| 90-second demo (1.78 M model) | 392,051 tok/s | **507,211 tok/s** | 1.29× |
+| Generation, 400 tokens | ~142 tok/s | **194 tok/s** | 1.37× |
+| Generation, 900 tokens (past the 512 context) | ~0.4 tok/s | **43.8 tok/s** | **~100×** |
+| Validation BPC, 8 batches (documented command) | 0.6064 | 0.6064 | unchanged |
+| Validation BPC, full 2.05 M-token set | 0.6972 | 0.6972 | unchanged (same weights) |
+| Tests | 75 | **80** | +5 |
+| `demo` on a machine without the CUDA toolkit | panic | **CPU fallback** | fixed |
+
+The BPC rows are unchanged on purpose: v2.0 fixes *how the code trains and runs*,
+not the released weights. Numbers and commands: [docs/v2/BENCH.md](docs/v2/BENCH.md).
+
 A review of the released tree found three training bugs and several crash paths.
 All are fixed, with regression tests (details: [REVIEW](docs/v2/REVIEW.md),
 [measurements](docs/v2/BENCH.md), [claim verification](docs/v2/EVAL.md)):
