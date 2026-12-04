@@ -62,19 +62,19 @@ character (BPC) because it is comparable across tokenisers:
 
 | Corpus | Loss (nat/token) | Perplexity | BPC |
 |---|---|---|---|
-| TinyStories (held out, 4,041,031 tokens) | see README §7 | see §7 | see §7 |
-| README probe (unseen, out of distribution) | see README §7 | see §7 | see §7 |
+| TinyStories (held out, 4,041,031 tokens) | see README §3 | see §3 | see §3 |
+| README probe (unseen, out of distribution) | see README §3 | see §3 | see §3 |
 | Random baseline, BPE-16k on TinyStories | 9.70 | 16,384 | 2.909 |
 
 The random baseline is `log2(16384) / chars_per_token`, and that denominator
 is 4.812 on the TinyStories validation set. The probe tokenises differently, so
-it gets its own baseline in README §7 - comparing a 2-character/token corpus
+it gets its own baseline in README §3 - comparing a 2-character/token corpus
 against the 4.8-character baseline is the classic way to make a model look
 worse than random when it is not.
 
-The README's §7 tables are the source of truth; this card intentionally does not
+The README's §3 tables are the source of truth; this card intentionally does not
 duplicate numbers that can drift out of sync. Run `en-eval` yourself — the exact
-command is in §2.1.
+command is in §2.
 
 ## Bias, risks and limitations
 

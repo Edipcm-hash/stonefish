@@ -11,11 +11,10 @@ At a glance:
 |---|---|
 | English GPT (v2, released) | **222,331,904** parameters · 2.05 B tokens |
 | MNIST MLP | **98.14 %** test accuracy |
-| Training speed | **10,732 tok/s** at 222 M on one RTX 5070 |
+| Training speed | **10,772 tok/s** at 222 M on one RTX 5070 |
 | GPU-native trainer | **244,698 tok/s** on the 842 K model (28.6× per step) |
 | Tests | **75** — 32 gradient · 16 CUDA kernel · 2 equivalence · 2 KV-cache · 5 checkpoint · 18 unit |
 | Dependencies | **none** — `cargo tree` is one line |
-| Turkish GPT (v0.5, historical) | 842,632 parameters, val CE **1.6230** |
 
 ```bash
 cargo build --release

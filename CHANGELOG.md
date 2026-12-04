@@ -4,6 +4,13 @@ All notable changes to this project. The v0.x history is reconstructed from the
 development log: those five months predate version control, so only the results
 are documented, not the individual commits.
 
+## Unreleased — documentation pass
+
+- README-Tr and README-Eng condensed from 16 sections to 11: same numbers, the
+  narrative repetition removed (1,223 → 320 lines in English).
+- Cross-references in the model card, the Hugging Face card and this changelog
+  renumbered to match.
+
 ## v1.0.0 — 19 November 2026
 
 The first release. A language model written from scratch: hand-written autograd,
@@ -67,7 +74,7 @@ a 222M-parameter model trained on 2.05B tokens on a single consumer GPU.
 
 ### Fixed
 
-See the README's bug section for the full list with symptoms and root causes.
+See the README's history section for the full list with symptoms and root causes.
 The ones that mattered most:
 
 - attention backward used `q` where it needed `dOut` for `dW`;
@@ -100,4 +107,4 @@ GPT for English (loss 1.86) and Turkish (loss 1.75), and cuBLAS matmul through
 
 XOR → softmax cross-entropy → MNIST → character tokenizer → transformer ops →
 GPT → the Adam bug (loss stuck at 2.5, fixed by `eps` and `lr`) → Turkish corpus.
-Documented in the README timeline.
+Documented in the README history section.

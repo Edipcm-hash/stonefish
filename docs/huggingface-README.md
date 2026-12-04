@@ -95,7 +95,7 @@ continuations, and the training data (children's stories plus a mostly
 
 ## Evaluation
 
-See the main repository's README, section 7, for the measured validation loss,
+See the main repository's README, section 3, for the measured validation loss,
 perplexity, bits-per-character and generation samples — with the exact command
 that produced each number. The numbers are not duplicated here on purpose: two
 copies drift.
