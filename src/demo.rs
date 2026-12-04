@@ -32,6 +32,10 @@ pub fn run(seconds: u64) {
     // 40 KB is enough to produce Shakespeare-shaped text, which is what a demo
     // has to do inside its time budget. The GPU path gets the whole file.
     let has_gpu = crate::gpu::has_cuda();
+    if has_gpu {
+        // The demo trains for a fixed budget: use the tensor cores when present.
+        crate::gpu::set_tf32(true);
+    }
     let text: String = if has_gpu {
         full
     } else {

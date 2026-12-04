@@ -28,15 +28,44 @@ yükleyicisi. CUDA yoksa `--no-default-features` her şeyi CPU'da çalıştırı
 > İngilizce: [README-Eng.md](README-Eng.md) · Ağırlıklar: [StonefishAI/stonefish-222m](https://huggingface.co/StonefishAI/stonefish-222m)
 > · Model kartı: [docs/MODEL-CARD.md](docs/MODEL-CARD.md) · Yeniden üretim: [docs/REPRODUCING.md](docs/REPRODUCING.md)
 
+## v2.0 — neler değişti
+
+Yayınlanan ağacın incelemesi üç eğitim hatası ve birkaç çökme yolu buldu; hepsi
+düzeltildi ve regresyon testleriyle kilitlendi (ayrıntı: [REVIEW](docs/v2/REVIEW.md),
+[ölçümler](docs/v2/BENCH.md), [iddia doğrulama](docs/v2/EVAL.md)):
+
+- **Gradyan birikimi çalışmıyordu** — parametre gradyanı üreten sekiz GEMM `beta = 0`
+  ile yazıyordu, yani `en-train`'deki 16 micro-batch'in 15'i atılıyordu. Yayınlanan
+  ağırlıklar bu yüzden ~128 M gradyan token'ı gördü, 2,05 B değil. Düzeltildi
+  (`dev_gemm_acc`) ve `tests/accum.rs` ile sabitlendi. **Yayınlanan ağırlıklar bu
+  düzeltmeden önce eğitildi; yeni bir eğitimde learning rate yeniden ayarlanmalı**
+  (güncelleme artık adım başına 16× daha büyük).
+- **Attention dropout geri yayılımı yanlıştı** (maske GEMM'den sonra uygulanıyor,
+  `dWo` maskesiz gradyandan hesaplanıyordu) — varsayılan `dropout_p = 0.1` ile her
+  adımda hatalı gradyan. FFN dalıyla aynı desene getirildi.
+- **Checkpoint Adam momentlerini kaydetmiyordu** ama `adam_t`'yi geri yüklüyordu;
+  her resume ~3× learning-rate'lik bir adım atıyordu. SFEN v2 `m`/`v` ve dropout
+  tohumunu saklıyor; v1 dosyalar sıfırlanmış adımla yükleniyor.
+- **CUDA panikleri bitti**: sürücü + cuBLAS + NVRTC çalışma anında yoklanıyor,
+  eksikse CPU yolu kullanılıyor; `default_state()` sayesinde belgelenen
+  `en-gen`/`en-eval` komutları yayınlanan `*.final.state` ile çalışıyor.
+- **TF32 tensor çekirdekleri** (`cublasGemmEx` + `CUBLAS_COMPUTE_32F_FAST_TF32`):
+  222 M eğitim adımı **3,10 s → 1,94 s (1,6×)**, 10,5 k → 16,9 k tok/s; 90 saniyelik
+  demo 392 k → 507 k tok/s. `SFISH_TF32=0` tam f32'ye döner.
+- **Uzun üretim ~100× hızlı**: KV-cache penceresi bağlam dolunca sekizde bir
+  kaydırılıp bir kez yeniden işleniyor (900 token: ~0,4 tok/s → 43,6 tok/s).
+- `bench` argümanları doğrulanıyor, boş doğrulama seti sahte bir "val CE = 0.0000"
+  yerine hata veriyor, `save_gpt` artık gerçekten atomik.
+
 ## Bir bakışta
 
 | | |
 |---|---|
-| İngilizce GPT (v2, yayınlanan) | **222.331.904** parametre · 2,05 B token · BPC **0.6064** |
+| İngilizce GPT (v2, yayınlanan) | **222.331.904** parametre · 2,05 B token · BPC **0.6064** (8 batch) / **0.6972** (tam doğrulama) |
 | MNIST MLP | **%98,14** test doğruluğu |
-| Hız | 222 M'de tek RTX 5070 ile **10.772 tok/s** |
+| Hız | 222 M'de **10.772 tok/s** (v1.0) · TF32 ile **16.900 tok/s** (v2.0) |
 | GPU-native eğitici | 842 K modelde **244.698 tok/s** (adım başına 28,6×) |
-| Testler | **75** — 32 gradyan · 16 çekirdek · 2 denklik · 2 KV-cache · 5 checkpoint · 18 birim |
+| Testler | **80** — 32 gradyan · 16 çekirdek · 4 denklik/birikim · 2 KV-cache · 5 checkpoint · 21 birim |
 | Bağımlılık | **yok** — `cargo tree` tek satır |
 
 ## 1. Ne yapabiliyor / ne yapamıyor
@@ -45,7 +74,9 @@ yükleyicisi. CUDA yoksa `--no-default-features` her şeyi CPU'da çalıştırı
 
 - **Rakam sınıflandırma** — MNIST'te %98,14 (`train 20 0.5`).
 - **İngilizce yazma** — 222,3 M parametre, tam olarak bir epoch = 2,05 B token.
-- **Kendini ölçme** — BPC 0.6064, perplexity 7.56, PyTorch'tan 1.8e-05 fark.
+- **Kendini ölçme** — ilk 8 doğrulama batch'inde BPC 0.6064 (32 bin token, belgelenen
+  komut); **tam 2,05 M token'lık doğrulama setinde BPC 0.6972**. Manşet sayı küçük ve
+  kolay bir dilim — bkz. [docs/v2/EVAL.md](docs/v2/EVAL.md).
 - **KV-cache ile üretim** — 512 token bağlam, temperature/top-k, O(n) üretim.
 - **GPU'da eğitim** — cihazda kalıcı, 10.772 tok/s.
 - **Devam etme** — yapılandırma ve sözlük checkpoint içinde, atomik yazma.

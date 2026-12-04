@@ -176,6 +176,13 @@ impl Default for EnTrainArgs {
 }
 
 pub fn train(a: &EnTrainArgs) {
+    // TF32 tensor cores by default: the training gradients tolerate the 10-bit
+    // mantissa and the GEMMs are ~85% of step time. `SFISH_TF32=0` restores the
+    // exact f32 path (useful when comparing against the CPU reference).
+    let tf32 = std::env::var("SFISH_TF32")
+        .map(|v| v != "0")
+        .unwrap_or(true);
+    crate::gpu::set_tf32(tf32);
     let bpe = load_bpe(&format!("{}.bpe", a.corpus_prefix)).expect("could not load BPE");
     let mut data = TokenDataset::open(&format!("{}.train.bin", a.corpus_prefix))
         .expect("could not open cache");
@@ -518,7 +525,11 @@ pub fn generate(
     let _ = std::io::stdout().flush();
 
     let mut rng = 0x9E37_79B9_7F4A_7C15u64;
-    let mut pos = ids.len().min(seq);
+    // The sliding window the cache holds. When it fills, the oldest eighth is
+    // dropped and the rest is replayed once; replaying all 512 tokens on EVERY
+    // token after the context filled made long generations ~500x slower.
+    let mut window: Vec<u32> = ids[..ids.len().min(seq)].to_vec();
+    let mut pos = window.len();
     let t_gen = std::time::Instant::now();
 
     for _ in 0..n_tokens {
@@ -533,9 +544,10 @@ pub fn generate(
             }
             best as u32
         } else {
-            let mut idx: Vec<usize> = (0..last_logits.len()).collect();
             let k = top_k.max(1).min(last_logits.len());
-            idx.sort_unstable_by(|&a, &b| last_logits[b].partial_cmp(&last_logits[a]).unwrap());
+            let mut idx: Vec<usize> = (0..last_logits.len()).collect();
+            // Partial selection instead of a full 16k-element sort.
+            idx.select_nth_unstable_by(k - 1, |&a, &b| last_logits[b].total_cmp(&last_logits[a]));
             idx.truncate(k);
             let mx = last_logits[idx[0]];
             let mut probs: Vec<f32> = idx
@@ -560,14 +572,15 @@ pub fn generate(
         };
 
         ids.push(next);
+        window.push(next);
         print!("{}", bpe.decode(&[next]));
         let _ = std::io::stdout().flush();
 
         if pos >= seq {
-            // window full: reset the cache and reprocess the sliding window
+            // Slide by an eighth of the context, then replay the window once.
+            let drop = (seq / 8).max(1).min(window.len().saturating_sub(1));
+            window.drain(0..drop);
             ctx.reset();
-            let start = ids.len().saturating_sub(seq);
-            let window: Vec<u32> = ids[start..].to_vec();
             for (p, &t) in window.iter().enumerate() {
                 last_logits = ctx.step(t, p);
             }

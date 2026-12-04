@@ -126,6 +126,7 @@ fn default_state() -> String {
 /// A compile-time `cuda` feature on a machine without the CUDA runtime used to
 /// reach a bare `panic!("cublasCreate")`; the user could not tell what to
 /// install. CPU modes keep working through the autograd fallback.
+#[cfg_attr(not(feature = "cuda"), allow(dead_code))]
 fn require_cuda(mode: &str) {
     if gpu::has_cuda() {
         return;
@@ -1305,6 +1306,12 @@ fn bench(args: &[String]) {
         n_layers: layers,
         n_heads: heads,
     };
+    // Measure the trainer the way `en-train` runs it (TF32 on unless disabled).
+    stonefish_ai::gpu::set_tf32(
+        std::env::var("SFISH_TF32")
+            .map(|v| v != "0")
+            .unwrap_or(true),
+    );
     let (free0, total) = stonefish_ai::sys::dev::mem_info();
     let mut model = stonefish_ai::gpu_train::GpuGpt::new_random(cfg, batch, ctx, 0x1234_5678);
     model.dropout_p = 0.0;
@@ -1512,7 +1519,7 @@ fn en_gen(args: &[String]) {
         } else {
             // top-40 sampling, same shape as the GPU path
             let mut idx: Vec<(usize, f32)> = (0..cols).map(|j| (j, d.get(row, j))).collect();
-            idx.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+            idx.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
             idx.truncate(40.min(cols));
             let mx = idx[0].1;
             let mut probs: Vec<f32> = idx.iter().map(|&(_, v)| ((v - mx) / temp).exp()).collect();

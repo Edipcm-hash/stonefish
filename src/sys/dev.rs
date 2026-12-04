@@ -59,7 +59,15 @@ pub fn runtime_available() -> bool {
 }
 
 /// Create the context (on first call) and bind it to this thread.
+///
+/// `cuCtxSetCurrent` is only needed once per thread; calling it on every kernel
+/// launch added a driver call to each of the ~25k launches a training step
+/// issues. The context is created once and stays current on the thread that
+/// created it, which is how this crate uses CUDA (single-threaded training).
 fn ctx() -> cuda::CUcontext {
+    thread_local! {
+        static BOUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
     let c = CTX.get_or_init(|| unsafe {
         cuda::check(cuda::cuInit().expect("cuInit")(0), "cuInit");
         let mut dev: cuda::CUdevice = 0;
@@ -74,10 +82,13 @@ fn ctx() -> cuda::CUcontext {
         );
         Ctx { ctx }
     });
-    unsafe {
-        if let Some(f) = cuda::cuCtxSetCurrent() {
-            let _ = f(c.ctx);
+    if !BOUND.with(|b| b.get()) {
+        unsafe {
+            if let Some(f) = cuda::cuCtxSetCurrent() {
+                let _ = f(c.ctx);
+            }
         }
+        BOUND.with(|b| b.set(true));
     }
     c.ctx
 }
@@ -478,6 +489,11 @@ unsafe impl Sync for Module {}
 pub struct Function {
     f: cuda::CUfunction,
 }
+
+// Kernel handles are context-owned identifiers; this crate drives CUDA from a
+// single thread (see `ctx`), so the value can be cached in a process-wide map.
+unsafe impl Send for Function {}
+unsafe impl Sync for Function {}
 
 impl Module {
     /// Load a module from PTX text.

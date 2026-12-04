@@ -6,7 +6,7 @@
 
 **A from-scratch autograd engine and language-model stack in Rust — ZERO dependencies.**
 
-**222 M parameters · 2.05 billion tokens · 75 tests · 0 dependencies** — on one
+**222 M parameters · 2.05 billion tokens · 80 tests · 0 dependencies** — on one
 RTX 5070, with no ML library underneath.
 
 > **What this is:** autograd, tokenizer, transformer and CUDA kernels, all written by
@@ -29,15 +29,45 @@ everything on the CPU.
 > Turkish: [README-Tr.md](README-Tr.md) · Weights: [StonefishAI/stonefish-222m](https://huggingface.co/StonefishAI/stonefish-222m)
 > · Model card: [docs/MODEL-CARD.md](docs/MODEL-CARD.md) · Reproduce: [docs/REPRODUCING.md](docs/REPRODUCING.md)
 
+## v2.0 — what changed
+
+A review of the released tree found three training bugs and several crash paths.
+All are fixed, with regression tests (details: [REVIEW](docs/v2/REVIEW.md),
+[measurements](docs/v2/BENCH.md), [claim verification](docs/v2/EVAL.md)):
+
+- **Gradient accumulation was a no-op** — every parameter-gradient GEMM used
+  `beta = 0`, so 15 of the 16 micro-batches in `en-train` were thrown away. The
+  published weights were therefore trained on ~128 M gradient tokens, not 2.05 B.
+  Fixed (`dev_gemm_acc`) and pinned by `tests/accum.rs`. **The released weights
+  predate this fix; a new run must re-tune the learning rate** — the update is now
+  16× larger per step.
+- **Attention dropout backward was wrong** (mask applied after the GEMM and `dWo`
+  computed from the unmasked gradient), i.e. wrong gradients for the default
+  `dropout_p = 0.1`. Fixed to match the FFN branch.
+- **Checkpoints dropped the Adam moments** while restoring `adam_t`, so a resume
+  took a ~3× learning-rate step. SFEN v2 stores `m`/`v` and the dropout seed; v1
+  files load with a reset step counter.
+- **No more CUDA panics**: availability is probed at runtime (driver + cuBLAS +
+  NVRTC) and the CPU path is used when it is missing; `default_state()` makes the
+  documented `en-gen`/`en-eval` commands work with the released `*.final.state`.
+- **TF32 tensor cores** via `cublasGemmEx` (`CUBLAS_COMPUTE_32F_FAST_TF32`):
+  222 M training step **3.10 s → 1.94 s (1.6×)**, 10.5 k → 16.9 k tok/s;
+  90-second demo 392 k → 507 k tok/s. `SFISH_TF32=0` restores exact f32.
+- **Long generations are ~100× faster**: the KV-cache window slides by an eighth
+  and replays once, instead of reprocessing all 512 tokens for every token after
+  the context fills (900 tokens: ~0.4 tok/s → 43.6 tok/s).
+- `bench` validates its flags, an empty validation split is an error instead of a
+  fake "val CE = 0.0000", and `save_gpt` is atomic like the README promised.
+
 ## At a glance
 
 | | |
 |---|---|
-| English GPT (v2, released) | **222,331,904** parameters · 2.05 B tokens · BPC **0.6064** |
+| English GPT (v2, released) | **222,331,904** parameters · 2.05 B tokens · BPC **0.6064** (8-batch) / **0.6972** (full validation) |
 | MNIST MLP | **98.14 %** test accuracy |
-| Throughput | **10,772 tok/s** at 222 M on one RTX 5070 |
+| Throughput | **10,772 tok/s** at 222 M (v1.0) · **16,900 tok/s** with TF32 (v2.0) |
 | GPU-native trainer | **244,698 tok/s** on the 842 K model (28.6× per step) |
-| Tests | **75** — 32 gradient · 16 kernel · 2 equivalence · 2 KV-cache · 5 checkpoint · 18 unit |
+| Tests | **80** — 32 gradient · 16 kernel · 4 equivalence/accumulation · 2 KV-cache · 5 checkpoint · 21 unit |
 | Dependencies | **none** — `cargo tree` is one line |
 
 ## 1. What it can / cannot do
@@ -46,9 +76,11 @@ everything on the CPU.
 
 - **Classify digits** — 98.14 % on MNIST (`train 20 0.5`).
 - **Write English** — 222.3 M parameters, exactly one epoch = 2.05 B tokens.
-- **Measure itself** — BPC 0.6064, perplexity 7.56, 1.8e-05 from PyTorch.
+- **Measure itself** — BPC 0.6064 on the first 8 validation batches (32 k tokens,
+  the documented command); **0.6972 over the full 2.05 M-token validation set**.
+  The headline number is a small, easy slice — see [docs/v2/EVAL.md](docs/v2/EVAL.md).
 - **Generate with a KV cache** — 512-token context, temperature/top-k, O(n) generation.
-- **Train on the GPU** — device-resident, 10,772 tok/s.
+- **Train on the GPU** — device-resident, 10,772 tok/s (16,900 with TF32).
 - **Resume** — config and vocabulary inside the checkpoint, atomic writes.
 
 **It cannot:**
@@ -78,8 +110,9 @@ cargo build --release                        # --no-default-features on a machin
 # English GPT (BPE-16k, 222 M)
 ./target/release/stonefish_ai en-prepare              # learn BPE, build the u16 cache
 ./target/release/stonefish_ai en-train 2047457313     # ~54 h on one GPU
-./target/release/stonefish_ai en-eval 8 data/en/tiny  # loss / perplexity / BPC
-./target/release/stonefish_ai en-gen "Once upon a time" 150 0.8
+./target/release/stonefish_ai en-eval 8 data/en/tiny  # loss / perplexity / BPC (8 batches)
+./target/release/stonefish_ai en-eval 500 data/en/tiny # the full 2.05 M-token validation set
+./target/release/stonefish_ai en-gen "Once upon a time" 150 0.8   # uses stonefish_en.final.state
 
 # Turkish character model (v0.5, historical)
 ./target/release/stonefish_ai gpt-train 6 8

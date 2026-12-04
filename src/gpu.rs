@@ -52,6 +52,8 @@ mod imp {
     unsafe impl Send for Blas {}
     unsafe impl Sync for Blas {}
     static BLAS: OnceLock<Blas> = OnceLock::new();
+    /// TF32 opt-in, set by [`set_tf32`] from the training entry points.
+    static TF32: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     fn blas() -> cublas::cublasHandle_t {
         BLAS.get_or_init(|| unsafe {
@@ -117,6 +119,112 @@ mod imp {
         dev_gemm_batched(c, a, b, m, n, k, a_row, b_row, c_row, 0, 0, 0, 1, 1.0, mode);
     }
 
+    /// Enable or disable TF32 tensor-core math for every subsequent GEMM.
+    ///
+    /// f32 GEMMs on Blackwell run on the FP32 CUDA cores; TF32 feeds the same
+    /// operands to the tensor cores with a 10-bit mantissa and is ~2-4x faster.
+    /// The first TF32 GEMM probes the support: if the driver or the shape
+    /// rejects it, the call falls back to SGEMM and TF32 stays off.
+    pub fn set_tf32(enabled: bool) {
+        if enabled && !super::has_cuda() {
+            return;
+        }
+        TF32.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// TF32 GEMM through `cublasGemmEx`; false means "not supported, use SGEMM".
+    ///
+    /// `cublasSetMathMode(CUBLAS_TF32_TENSOR_OP_MATH)` is rejected by CUDA 13
+    /// (`cublasSgemm` then returns CUBLAS_STATUS_NOT_SUPPORTED), so the tensor
+    /// cores are reached through the Ex entry point with an explicit compute
+    /// type instead. The first rejection turns TF32 off for the process.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn gemm_ex<A: DevPtr, B: DevPtr, C: DevPtr>(
+        h: cublas::cublasHandle_t,
+        transa: cublas::cublasOperation_t,
+        transb: cublas::cublasOperation_t,
+        m: usize,
+        n: usize,
+        k: usize,
+        b: &B,
+        b_row: usize,
+        b_bstride: usize,
+        a: &A,
+        a_row: usize,
+        a_bstride: usize,
+        beta: f32,
+        c: &C,
+        c_row: usize,
+        c_bstride: usize,
+        batch: usize,
+    ) -> bool {
+        use std::ffi::c_void;
+        let alpha = 1.0f32;
+        let ok = if batch <= 1 {
+            match cublas::cublasGemmEx() {
+                None => false,
+                Some(f) => {
+                    f(
+                        h,
+                        transa,
+                        transb,
+                        n as i32,
+                        m as i32,
+                        k as i32,
+                        &alpha as *const f32 as *const c_void,
+                        b.dptr() as usize as *const c_void,
+                        cublas::CUDA_R_32F,
+                        b_row as i32,
+                        a.dptr() as usize as *const c_void,
+                        cublas::CUDA_R_32F,
+                        a_row as i32,
+                        &beta as *const f32 as *const c_void,
+                        c.dptr() as usize as *mut c_void,
+                        cublas::CUDA_R_32F,
+                        c_row as i32,
+                        cublas::CUBLAS_COMPUTE_32F_FAST_TF32,
+                        cublas::CUBLAS_GEMM_DEFAULT,
+                    ) == cublas::CUBLAS_STATUS_SUCCESS
+                }
+            }
+        } else {
+            match cublas::cublasGemmStridedBatchedEx() {
+                None => false,
+                Some(f) => {
+                    f(
+                        h,
+                        transa,
+                        transb,
+                        n as i32,
+                        m as i32,
+                        k as i32,
+                        &alpha as *const f32 as *const c_void,
+                        b.dptr() as usize as *const c_void,
+                        cublas::CUDA_R_32F,
+                        b_row as i32,
+                        b_bstride as i64,
+                        a.dptr() as usize as *const c_void,
+                        cublas::CUDA_R_32F,
+                        a_row as i32,
+                        a_bstride as i64,
+                        &beta as *const f32 as *const c_void,
+                        c.dptr() as usize as *mut c_void,
+                        cublas::CUDA_R_32F,
+                        c_row as i32,
+                        c_bstride as i64,
+                        batch as i32,
+                        cublas::CUBLAS_COMPUTE_32F_FAST_TF32,
+                        cublas::CUBLAS_GEMM_DEFAULT,
+                    ) == cublas::CUBLAS_STATUS_SUCCESS
+                }
+            }
+        };
+        if !ok {
+            TF32.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+        ok
+    }
+
     /// Strided-batched device GEMM: C_i = op(A_i)*op(B_i).
     #[allow(clippy::too_many_arguments)]
     pub fn dev_gemm_batched<A, B, C>(
@@ -148,8 +256,17 @@ mod imp {
         };
         let alpha = 1.0f32;
         let h = blas();
+        let tf32 = TF32.load(std::sync::atomic::Ordering::Relaxed);
 
         unsafe {
+            if tf32
+                && gemm_ex(
+                    h, transa, transb, m, n, k, b, b_row, b_bstride, a, a_row, a_bstride, beta, c,
+                    c_row, c_bstride, batch,
+                )
+            {
+                return;
+            }
             if batch <= 1 {
                 cublas::check(
                     cublas::cublasSgemm_v2().expect("cublasSgemm")(
@@ -295,9 +412,28 @@ mod imp {
 
     /// Fetch a kernel function (panics if missing).
     pub fn kernel(name: &str) -> Function {
-        module()
+        // Every launch used to re-resolve the function handle (cuModuleGetFunction
+        // plus a CString allocation). A 222M step issues ~25k launches, so the
+        // cache is a measurable win and costs one HashMap lookup.
+        static CACHE: OnceLock<std::sync::Mutex<std::collections::HashMap<String, Function>>> =
+            OnceLock::new();
+        let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        if let Some(f) = cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+            .copied()
+        {
+            return f;
+        }
+        let f = module()
             .func(name)
-            .unwrap_or_else(|e| panic!("could not load kernel: {name}: {e}"))
+            .unwrap_or_else(|e| panic!("could not load kernel: {name}: {e}"));
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.to_string(), f);
+        f
     }
 
     fn compile_cached(src: &str) -> String {
@@ -362,8 +498,12 @@ mod imp {
 #[cfg(feature = "cuda")]
 pub use imp::{
     cfg_1d, cfg_rows, dev_gemm, dev_gemm_acc, dev_gemm_batched, kernel, launch, matmul_bt_gpu,
-    matmul_gpu, matmul_ta_gpu, GemmMode,
+    matmul_gpu, matmul_ta_gpu, set_tf32, GemmMode,
 };
+
+/// No-op when the crate is built without CUDA.
+#[cfg(not(feature = "cuda"))]
+pub fn set_tf32(_enabled: bool) {}
 
 /// With CUDA off: the same interface, CPU path.
 #[cfg(not(feature = "cuda"))]
