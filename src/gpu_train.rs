@@ -37,6 +37,15 @@ fn upload_i32(v: &[i32]) -> DevBufI32 {
     DevBufI32::from_host(v)
 }
 
+/// Write an f32 slice as little-endian bytes (checkpoint payload).
+fn write_f32_slice<W: std::io::Write>(w: &mut W, host: &[f32]) -> std::io::Result<()> {
+    let mut bytes = Vec::with_capacity(host.len() * 4);
+    for v in host {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    w.write_all(&bytes)
+}
+
 fn dtod(dst: &mut DevBuf, src: &impl DevPtr) {
     dst.copy_from_ptr(src);
 }
@@ -95,6 +104,12 @@ impl Param {
 
     pub fn download_grad(&self) -> Vec<f32> {
         self.grad.to_host()
+    }
+
+    /// Adam first/second moments (checkpoint round-trip diagnostics).
+    #[doc(hidden)]
+    pub fn adam_moments(&self) -> (Vec<f32>, Vec<f32>) {
+        (self.m.to_host(), self.v.to_host())
     }
 }
 
@@ -611,6 +626,12 @@ impl GpuGpt {
     /// Format: magic, version, config (5 x u32), adam_t (u64), tensor count,
     ///         then rows/cols + f32 data for every tensor.
     ///
+    /// **Version 2** adds the Adam moments and the dropout seed after the
+    /// weights: `adam_t (u64), drop_seed (u64), n (u32), weights, m, v`.
+    /// Version 1 files still load (they have no moments), but their `adam_t` is
+    /// deliberately reset to 0: continuing bias correction from a saved step
+    /// while `m`/`v` restart at zero produced a ~3x learning-rate spike.
+    ///
     /// **Atomic write:** data is first written to `path.tmp`, synced to disk,
     /// and only then moved over `path`. If the power fails during the write
     /// the previous checkpoint stays intact (otherwise a half-written 848 MB
@@ -622,7 +643,7 @@ impl GpuGpt {
         let f = std::fs::File::create(&tmp)?;
         let mut w = std::io::BufWriter::new(f);
         w.write_all(b"SFEN001\0")?;
-        w.write_all(&1u32.to_le_bytes())?;
+        w.write_all(&2u32.to_le_bytes())?;
         for v in [
             cfg.vocab_size,
             cfg.max_seq_len,
@@ -633,17 +654,21 @@ impl GpuGpt {
             w.write_all(&(v as u32).to_le_bytes())?;
         }
         w.write_all(&(self.adam_t as u64).to_le_bytes())?;
+        w.write_all(&(self.drop_seed as u64).to_le_bytes())?;
         let params = self.params_mut();
         w.write_all(&(params.len() as u32).to_le_bytes())?;
-        for p in params {
+        for p in params.iter() {
             w.write_all(&(p.rows as u32).to_le_bytes())?;
             w.write_all(&(p.cols as u32).to_le_bytes())?;
-            let host = p.download();
-            let mut bytes = Vec::with_capacity(host.len() * 4);
-            for v in host {
-                bytes.extend_from_slice(&v.to_le_bytes());
-            }
-            w.write_all(&bytes)?;
+            write_f32_slice(&mut w, &p.download())?;
+        }
+        // Adam moments: without these a resume restarts the optimizer state and
+        // the first step after it is ~3x the scheduled learning rate.
+        for p in params.iter() {
+            write_f32_slice(&mut w, &p.m.to_host())?;
+        }
+        for p in params.iter() {
+            write_f32_slice(&mut w, &p.v.to_host())?;
         }
         w.flush()?;
         // Flush to the physical disk, then move atomically into place.
@@ -653,8 +678,9 @@ impl GpuGpt {
         Ok(())
     }
 
-    /// Loads weights written by `save_state`; returns `adam_t`.
+    /// Loads weights written by `save_state`; returns the saved step.
     /// Errors out on a config mismatch (no silent corruption).
+    /// Accepts version 1 (weights only: `adam_t` is reset to 0) and version 2.
     pub fn load_state(&mut self, path: &str) -> std::io::Result<usize> {
         use std::io::Read;
         let f = std::fs::File::open(path)?;
@@ -670,7 +696,7 @@ impl GpuGpt {
         let mut u4 = [0u8; 4];
         r.read_exact(&mut u4)?;
         let ver = u32::from_le_bytes(u4);
-        if ver != 1 {
+        if ver != 1 && ver != 2 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("unsupported version: {ver}"),
@@ -697,17 +723,22 @@ impl GpuGpt {
         }
         let mut u8b = [0u8; 8];
         r.read_exact(&mut u8b)?;
-        let adam_t = u64::from_le_bytes(u8b) as usize;
+        let saved_t = u64::from_le_bytes(u8b) as usize;
+        let mut saved_drop_seed = None;
+        if ver >= 2 {
+            r.read_exact(&mut u8b)?;
+            saved_drop_seed = Some(u64::from_le_bytes(u8b));
+        }
         r.read_exact(&mut u4)?;
         let n = u32::from_le_bytes(u4) as usize;
-        let params = self.params_mut();
+        let mut params = self.params_mut();
         if n != params.len() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("tensor count mismatch: file {n}, model {}", params.len()),
             ));
         }
-        for p in params {
+        for p in params.iter_mut() {
             r.read_exact(&mut u4)?;
             let rows = u32::from_le_bytes(u4) as usize;
             r.read_exact(&mut u4)?;
@@ -731,8 +762,33 @@ impl GpuGpt {
             let n = p.n();
             k::zero_fill(&p.grad, n);
         }
-        self.adam_t = adam_t;
-        Ok(adam_t)
+        if ver >= 2 {
+            for p in params.iter_mut() {
+                let mut bytes = vec![0u8; p.n() * 4];
+                r.read_exact(&mut bytes)?;
+                let host: Vec<f32> = bytes
+                    .chunks(4)
+                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect();
+                p.m = upload(&host);
+            }
+            for p in params.iter_mut() {
+                let mut bytes = vec![0u8; p.n() * 4];
+                r.read_exact(&mut bytes)?;
+                let host: Vec<f32> = bytes
+                    .chunks(4)
+                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect();
+                p.v = upload(&host);
+            }
+            if let Some(seed) = saved_drop_seed {
+                self.drop_seed = seed as u32;
+            }
+        }
+        // Version 1 has no moments: restarting bias correction at 0 keeps the
+        // resume honest instead of applying a 3x-lr step with stale `t`.
+        self.adam_t = if ver >= 2 { saved_t } else { 0 };
+        Ok(self.adam_t)
     }
 
     // ========================================================
@@ -790,7 +846,7 @@ impl GpuGpt {
         );
 
         // --- weight tying: dtok_emb += dlogitsᵀ·lnf_out (V,D) ---
-        gpu::dev_gemm(
+        gpu::dev_gemm_acc(
             &mut self.tok_emb.grad,
             &self.dlogits,
             &self.lnf_out,
@@ -1112,7 +1168,7 @@ impl GpuGpt {
             GemmMode::Nt,
         );
         // dff_down = actᵀ·dfn (F,D)
-        gpu::dev_gemm(
+        gpu::dev_gemm_acc(
             &mut blk.ff_down.grad,
             &a.act,
             tmp_b,
@@ -1128,7 +1184,7 @@ impl GpuGpt {
         k::silu_mul_backward(tmp_fb, tmp_fc, tmp_fa, &a.gate, &a.up, bs * f);
 
         // dff_gate = x2ᵀ·dgate (D,F) ; dff_up = x2ᵀ·dup
-        gpu::dev_gemm(
+        gpu::dev_gemm_acc(
             &mut blk.ff_gate.grad,
             &a.x2,
             tmp_fb,
@@ -1140,7 +1196,7 @@ impl GpuGpt {
             f,
             GemmMode::Tn,
         );
-        gpu::dev_gemm(
+        gpu::dev_gemm_acc(
             &mut blk.ff_up.grad,
             &a.x2,
             tmp_fc,
@@ -1197,27 +1253,19 @@ impl GpuGpt {
         k::add_inplace(&dh_lo[l], tmp_c, bs * d);
 
         // ================= attention branch =================
-        // dattn = dh[l]*wo^T (BS,D) -> tmp_a   (+ the same dropout mask)
-        gpu::dev_gemm(
-            tmp_a,
-            &dh_lo[l],
-            &blk.wo.data,
-            bs,
-            d,
-            d,
-            d,
-            d,
-            d,
-            GemmMode::Nt,
-        );
+        // The dropout mask sits on the projection output, so it belongs to the
+        // INCOMING gradient: g = m ⊙ dh[l]. Masking after the GEMM (which is
+        // what this code used to do) does not commute with right-multiplication
+        // by woᵀ: both dAttn and dWo came out wrong whenever dropout was on.
+        dtod(tmp_b, &dh_lo[l]);
         if drop > 0.0 {
-            k::dropout_backward(tmp_a, bs * d, drop, seed_proj);
+            k::dropout_backward(tmp_b, bs * d, drop, seed_proj);
         }
-        // dwo = attnᵀ·dh[l] (D,D)
-        gpu::dev_gemm(
+        // dwo = attnᵀ·g (D,D)
+        gpu::dev_gemm_acc(
             &mut blk.wo.grad,
             &a.attn,
-            &dh_lo[l],
+            tmp_b,
             d,
             d,
             bs,
@@ -1226,6 +1274,8 @@ impl GpuGpt {
             d,
             GemmMode::Tn,
         );
+        // dattn = g·woᵀ (BS,D) -> tmp_a
+        gpu::dev_gemm(tmp_a, tmp_b, &blk.wo.data, bs, d, d, d, d, d, GemmMode::Nt);
 
         // dV = Wᵀ·dAttn
         for hh in 0..nh {
@@ -1367,7 +1417,7 @@ impl GpuGpt {
         );
 
         // dWq/dWk/dWv = x1ᵀ·d{Q,K,V}
-        gpu::dev_gemm(
+        gpu::dev_gemm_acc(
             &mut blk.wq.grad,
             &a.x1,
             &a.dq,
@@ -1379,7 +1429,7 @@ impl GpuGpt {
             d,
             GemmMode::Tn,
         );
-        gpu::dev_gemm(
+        gpu::dev_gemm_acc(
             &mut blk.wk.grad,
             &a.x1,
             &a.dk,
@@ -1391,7 +1441,7 @@ impl GpuGpt {
             d,
             GemmMode::Tn,
         );
-        gpu::dev_gemm(
+        gpu::dev_gemm_acc(
             &mut blk.wv.grad,
             &a.x1,
             &a.dv,

@@ -186,7 +186,8 @@ pub fn read_sfen_cfg(path: &str) -> io::Result<(GptConfig, u64)> {
     }
     let mut b4 = [0u8; 4];
     r.read_exact(&mut b4)?;
-    if u32::from_le_bytes(b4) != 1 {
+    let version = u32::from_le_bytes(b4);
+    if version != 1 && version != 2 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unsupported SFEN version",
@@ -234,20 +235,25 @@ pub fn load_sfen_into(path: &str, model: &mut GPT) -> io::Result<u64> {
 
     let f = File::open(path)?;
     let mut r = BufReader::new(f);
-    let mut skip = [0u8; 8 + 4 + 20 + 8 + 4];
-    r.read_exact(&mut skip)?;
+    // magic(8) + version(4), then config(20) + adam_t(8) [+ drop_seed(8) in v2] + count(4)
+    let mut head = [0u8; 12];
+    r.read_exact(&mut head)?;
+    let version = u32::from_le_bytes([head[8], head[9], head[10], head[11]]);
+    let mut rest = [0u8; 20 + 8 + 4];
+    r.read_exact(&mut rest)?;
+    if version >= 2 {
+        let mut seed = [0u8; 8];
+        r.read_exact(&mut seed)?;
+    }
 
-    // Read every tensor in file order.
+    // Read exactly the tensors the header promises; v2 files carry the Adam
+    // moments after them and they are not weights, so stop at the count.
     let per_block = 9usize;
     let expected = 1 + cfg.n_layers * per_block + 1;
     let mut file_tensors: Vec<(usize, usize, Vec<f32>)> = Vec::with_capacity(expected);
-    loop {
+    for _ in 0..expected {
         let mut hdr = [0u8; 8];
-        match r.read_exact(&mut hdr) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(e),
-        }
+        r.read_exact(&mut hdr)?;
         let rows = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
         let cols = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
         let mut buf = vec![0u8; rows * cols * 4];

@@ -70,6 +70,33 @@ mod imp {
         dev_gemm_batched(c, a, b, m, n, k, a_row, b_row, c_row, 0, 0, 0, 1, 0.0, mode);
     }
 
+    /// Accumulating single device GEMM: `C += op(A)*op(B)`.
+    ///
+    /// Parameter gradients MUST go through this variant: the training loop runs
+    /// `accum` micro-batches between two optimizer steps and only the first one
+    /// zeroes the gradients, so a `beta = 0` write would keep just the last
+    /// micro-batch (that was a real bug: 15 of 16 micro-batches were discarded).
+    /// Forward-only GEMMs keep using [`dev_gemm`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn dev_gemm_acc<A, B, C>(
+        c: &mut C,
+        a: &A,
+        b: &B,
+        m: usize,
+        n: usize,
+        k: usize,
+        a_row: usize,
+        b_row: usize,
+        c_row: usize,
+        mode: GemmMode,
+    ) where
+        A: DevPtr,
+        B: DevPtr,
+        C: DevPtr,
+    {
+        dev_gemm_batched(c, a, b, m, n, k, a_row, b_row, c_row, 0, 0, 0, 1, 1.0, mode);
+    }
+
     /// Strided-batched device GEMM: C_i = op(A_i)*op(B_i).
     #[allow(clippy::too_many_arguments)]
     pub fn dev_gemm_batched<A, B, C>(
@@ -305,8 +332,8 @@ mod imp {
 
 #[cfg(feature = "cuda")]
 pub use imp::{
-    cfg_1d, cfg_rows, dev_gemm, dev_gemm_batched, kernel, launch, matmul_bt_gpu, matmul_gpu,
-    matmul_ta_gpu, GemmMode,
+    cfg_1d, cfg_rows, dev_gemm, dev_gemm_acc, dev_gemm_batched, kernel, launch, matmul_bt_gpu,
+    matmul_gpu, matmul_ta_gpu, GemmMode,
 };
 
 /// With CUDA off: the same interface, CPU path.
