@@ -39,9 +39,21 @@ fn invalid(msg: impl Into<String>) -> io::Error {
 }
 
 /// Writes the model and the tokenizer into a single file.
+///
+/// **Atomic:** the payload goes to `{path}.tmp`, is flushed to the physical
+/// disk, and only then renamed over `path`. `gpt-train` re-saves whenever the
+/// validation loss improves, so a Ctrl-C or a full disk during a write must not
+/// destroy the last good checkpoint (it did: `File::create` truncated in place).
 pub fn save_gpt(path: &str, model: &GPT, tok: &Tokenizer) -> io::Result<()> {
     let cfg = model.config;
-    let f = File::create(path)?;
+    if tok.vocab_size != cfg.vocab_size {
+        return Err(invalid(format!(
+            "tokenizer vocab_size ({}) != model vocab_size ({})",
+            tok.vocab_size, cfg.vocab_size
+        )));
+    }
+    let tmp = format!("{path}.tmp");
+    let f = File::create(&tmp)?;
     let mut w = BufWriter::new(f);
 
     w.write_all(MAGIC)?;
@@ -53,12 +65,6 @@ pub fn save_gpt(path: &str, model: &GPT, tok: &Tokenizer) -> io::Result<()> {
     write_u32(&mut w, cfg.n_heads as u32)?;
 
     // vocab
-    if tok.vocab_size != cfg.vocab_size {
-        return Err(invalid(format!(
-            "tokenizer vocab_size ({}) != model vocab_size ({})",
-            tok.vocab_size, cfg.vocab_size
-        )));
-    }
     write_u32(&mut w, tok.chars.len() as u32)?;
     for &c in &tok.chars {
         write_u32(&mut w, c as u32)?;
@@ -76,6 +82,9 @@ pub fn save_gpt(path: &str, model: &GPT, tok: &Tokenizer) -> io::Result<()> {
         }
     }
     w.flush()?;
+    w.get_ref().sync_all()?;
+    drop(w);
+    std::fs::rename(&tmp, path)?;
     Ok(())
 }
 

@@ -31,7 +31,7 @@ pub fn run(seconds: u64) {
     // The CPU path trains on a small slice on purpose: a few thousand steps on
     // 40 KB is enough to produce Shakespeare-shaped text, which is what a demo
     // has to do inside its time budget. The GPU path gets the whole file.
-    let has_gpu = crate::gpu::HAS_CUDA;
+    let has_gpu = crate::gpu::has_cuda();
     let text: String = if has_gpu {
         full
     } else {

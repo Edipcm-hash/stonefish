@@ -106,6 +106,36 @@ fn arg_f32(args: &[String], i: usize, default: f32) -> f32 {
     args.get(i).and_then(|s| s.parse().ok()).unwrap_or(default)
 }
 
+/// The checkpoint the English commands should use by default.
+///
+/// The released artifact is `stonefish_en.final.state`; the older
+/// `stonefish_en.state` is what a fresh `en-train` writes while it runs. Asking
+/// for the wrong one used to panic with "could not read the state file", which
+/// reads as a broken tool rather than a missing weight file.
+fn default_state() -> String {
+    for candidate in ["stonefish_en.final.state", "stonefish_en.state"] {
+        if std::path::Path::new(candidate).exists() {
+            return candidate.to_string();
+        }
+    }
+    "stonefish_en.state".to_string()
+}
+
+/// Stop with an actionable message when a mode genuinely needs the GPU.
+///
+/// A compile-time `cuda` feature on a machine without the CUDA runtime used to
+/// reach a bare `panic!("cublasCreate")`; the user could not tell what to
+/// install. CPU modes keep working through the autograd fallback.
+fn require_cuda(mode: &str) {
+    if gpu::has_cuda() {
+        return;
+    }
+    eprintln!("❌ `{mode}` requires the CUDA runtime, which is not available on this machine.");
+    eprintln!("   Install a CUDA 12/13 runtime (cublas64_*.dll + nvrtc64_*.dll) or use a CPU mode");
+    eprintln!("   (demo, train, gpt-train, gpt-gen, en-gen on a --no-default-features build).");
+    std::process::exit(1);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let rest: &[String] = if args.len() > 2 { &args[2..] } else { &[] };
@@ -123,12 +153,15 @@ fn main() {
             println!("🐟 StonefishAI v{}", stonefish_ai::VERSION);
             println!(
                 "GPU path: {}",
-                if gpu::HAS_CUDA {
+                if gpu::has_cuda() {
                     "available (CUDA)"
+                } else if gpu::HAS_CUDA {
+                    "not available: CUDA runtime missing (driver or cuBLAS/NVRTC not found) - CPU fallback"
                 } else {
-                    "not available (CPU)"
+                    "not available (CPU build)"
                 }
             );
+            println!("State   : {}", default_state());
             println!("\nUsage: stonefish_ai <mode> [arg...]\n\nModes:");
             for (name, desc) in MODES {
                 println!("  {:<20} {}", name, desc);
@@ -201,8 +234,8 @@ fn gpt_train(args: &[String]) {
     println!("🐟 StonefishAI v{} - GPT training\n", stonefish_ai::VERSION);
     println!(
         "Hardware : GPU={} ({})\n",
-        gpu::HAS_CUDA,
-        if gpu::HAS_CUDA { "CUDA" } else { "CPU" }
+        gpu::has_cuda(),
+        if gpu::has_cuda() { "CUDA" } else { "CPU" }
     );
 
     let text = data::load_text(TEXT_PATH);
@@ -223,6 +256,17 @@ fn gpt_train(args: &[String]) {
         let r = seqs.len() - n_train;
         r - r % batch_size
     };
+    if n_train == 0 || n_val == 0 {
+        eprintln!(
+            "❌ corpus too small: {} sequences of {} tokens, need at least {} train + {} validation sequences.",
+            seqs.len(),
+            SEQ_LEN,
+            batch_size,
+            batch_size
+        );
+        eprintln!("   Add more text to {TEXT_PATH} (a few thousand characters is enough).");
+        std::process::exit(1);
+    }
 
     let mut seed = model_seed;
     let config = GptConfig {
@@ -464,7 +508,7 @@ fn write_manifest(
         "  \"stonefish_version\": \"{}\",\n",
         stonefish_ai::VERSION
     ));
-    s.push_str(&format!("  \"gpu\": {},\n", gpu::HAS_CUDA));
+    s.push_str(&format!("  \"gpu\": {},\n", gpu::has_cuda()));
     s.push_str("  \"config\": {\n");
     s.push_str(&format!("    \"vocab_size\": {},\n", config.vocab_size));
     s.push_str(&format!("    \"max_seq_len\": {},\n", config.max_seq_len));
@@ -880,6 +924,10 @@ fn test_cuda() {
         println!("❌ CUDA is off in this build (--no-default-features).");
         return;
     }
+    if !gpu::has_cuda() {
+        println!("❌ CUDA runtime not found (driver, cuBLAS or NVRTC missing).");
+        return;
+    }
     #[cfg(feature = "cuda")]
     {
         let (name, total) = stonefish_ai::sys::dev::device_info();
@@ -1034,7 +1082,7 @@ fn test_gpu_train() {
         loss.backward();
         opt.step();
     }
-    println!("10 steps: {:?}  (GPU={})", t0.elapsed(), gpu::HAS_CUDA);
+    println!("10 steps: {:?}  (GPU={})", t0.elapsed(), gpu::has_cuda());
     println!("✅ GPU training test complete!");
 }
 
@@ -1114,7 +1162,7 @@ fn test_gpt_gpu(args: &[String]) {
         steps,
         step_t * 1e3,
         tokens as f64 / step_t,
-        gpu::HAS_CUDA
+        gpu::has_cuda()
     );
     println!(
         "  forward      : {:.2} ms ({:.0}%)",
@@ -1168,6 +1216,7 @@ fn en_prepare() {
 
 #[cfg(feature = "cuda")]
 fn en_train(args: &[String]) {
+    require_cuda("en-train");
     let mut a = stonefish_ai::en_train::EnTrainArgs::default();
     if let Some(t) = args.first().and_then(|s| s.parse::<u64>().ok()) {
         a.total_tokens = t;
@@ -1187,7 +1236,40 @@ fn en_train(_args: &[String]) {
 
 #[cfg(feature = "cuda")]
 fn bench(args: &[String]) {
-    // Simple --key value parsing
+    require_cuda("bench");
+    // Explicit `--key value` parsing: a typo used to fall back to the 1024/16
+    // default silently and benchmark a completely different model.
+    const KEYS: [&str; 8] = [
+        "--d", "--layers", "--heads", "--ctx", "--batch", "--accum", "--steps", "--vocab",
+    ];
+    const USAGE: &str = "usage: bench [--d N] [--layers N] [--heads N] [--ctx N] [--batch N] [--accum N] [--steps N] [--vocab N]";
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{USAGE}");
+        println!(
+            "  defaults: d=1024 layers=16 heads=8 ctx=512 batch=4 accum=16 steps=6 vocab=16384"
+        );
+        return;
+    }
+    let mut i = 0;
+    while i < args.len() {
+        let key = args[i].as_str();
+        if !KEYS.contains(&key) {
+            eprintln!("bench: unknown argument `{key}`\n{USAGE}");
+            std::process::exit(2);
+        }
+        match args.get(i + 1) {
+            Some(value) if value.parse::<usize>().is_ok() => {}
+            Some(value) => {
+                eprintln!("bench: `{key} {value}` - value must be a positive integer\n{USAGE}");
+                std::process::exit(2);
+            }
+            None => {
+                eprintln!("bench: `{key}` needs a value\n{USAGE}");
+                std::process::exit(2);
+            }
+        }
+        i += 2;
+    }
     let get = |key: &str, def: usize| -> usize {
         args.iter()
             .position(|a| a == key)
@@ -1203,6 +1285,18 @@ fn bench(args: &[String]) {
     let accum = get("--accum", 16);
     let steps = get("--steps", 6);
     let vocab = get("--vocab", 16384);
+    if d == 0 || layers == 0 || heads == 0 || ctx < 2 || batch == 0 || accum == 0 || steps == 0 {
+        eprintln!("bench: d/layers/heads/batch/accum/steps must be >= 1 and ctx >= 2\n{USAGE}");
+        std::process::exit(2);
+    }
+    if vocab < 2 {
+        eprintln!("bench: --vocab must be >= 2 (tokens are sampled modulo vocab-1)\n{USAGE}");
+        std::process::exit(2);
+    }
+    if d % heads != 0 {
+        eprintln!("bench: --d ({d}) must be divisible by --heads ({heads})\n{USAGE}");
+        std::process::exit(2);
+    }
 
     let cfg = transformer::GptConfig {
         vocab_size: vocab,
@@ -1317,10 +1411,8 @@ fn en_eval(args: &[String]) {
         .get(1)
         .cloned()
         .unwrap_or_else(|| "data/en/tiny".to_string());
-    let state = args
-        .get(2)
-        .cloned()
-        .unwrap_or_else(|| "stonefish_en.state".to_string());
+    let state = args.get(2).cloned().unwrap_or_else(default_state);
+    require_cuda("en-eval");
     println!("🐟 English model evaluation\n");
     println!("Corpus : {corpus}");
     println!("State  : {state}\n");
@@ -1344,13 +1436,15 @@ fn en_eval(_args: &[String]) {
 
 #[cfg(feature = "cuda")]
 fn en_gen(args: &[String]) {
+    require_cuda("en-gen");
     let prompt = args
         .first()
         .cloned()
         .unwrap_or_else(|| "Once upon a time".into());
     let n: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(200);
     let temp: f32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.8);
-    stonefish_ai::en_train::generate("data/en/tiny", "stonefish_en.state", &prompt, n, temp, 40);
+    let state = default_state();
+    stonefish_ai::en_train::generate("data/en/tiny", &state, &prompt, n, temp, 40);
 }
 
 /// CPU fallback for `en-gen`: loads the shipped SFEN001 checkpoint into the CPU
@@ -1476,8 +1570,8 @@ fn test_gpu_native(args: &[String]) {
     println!(
         "🐟 GPU-native trainer (device-resident) - d=128, 4 layers, 4 heads, S=128, batch={batch}\n"
     );
-    if !gpu::HAS_CUDA {
-        println!("❌ CUDA is off.");
+    if !gpu::has_cuda() {
+        println!("❌ CUDA runtime not available - cannot run the device-resident trainer.");
         return;
     }
 
@@ -1630,7 +1724,7 @@ fn test_gpt_profile(args: &[String]) {
         "{steps} steps -> {:.2} ms/step ({:.0} tok/s, GPU={})",
         step_ns as f64 / 1e6,
         (batch * seq_len) as f64 / (step_ns as f64 / 1e9),
-        gpu::HAS_CUDA
+        gpu::has_cuda()
     );
     println!("  matmul calls: {} / step\n", calls / steps as u64);
     println!(

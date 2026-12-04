@@ -54,7 +54,7 @@ pub fn tokenize(prefix: &str) -> std::io::Result<u64> {
     println!("Tokens      : {n}");
     if n > 0 {
         println!("Chars/token : {:.3}", bytes as f64 / n as f64);
-        println!("\nEvaluate with:\n  stonefish_ai en-eval {prefix} stonefish_en.final.state 8");
+        println!("\nEvaluate with:\n  stonefish_ai en-eval 500 {prefix} stonefish_en.final.state");
     }
     Ok(n)
 }

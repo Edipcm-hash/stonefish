@@ -10,7 +10,7 @@
 // without CUDA: the demo picks whichever trainer is available at runtime.
 
 #[cfg(feature = "cuda")]
-use crate::gpu::HAS_CUDA;
+use crate::gpu::has_cuda;
 use crate::optim::{self, Adam};
 use crate::transformer::{GptConfig, GPT};
 
@@ -34,7 +34,7 @@ impl Trainer {
     pub fn new(config: GptConfig, seed: u64, batch: usize, seq: usize) -> Self {
         #[cfg(feature = "cuda")]
         {
-            if HAS_CUDA {
+            if has_cuda() {
                 let mut s = seed;
                 let probe = GPT::new(config, &mut s);
                 return Trainer::Gpu {
@@ -104,7 +104,7 @@ impl Trainer {
         seq_len: usize,
     ) -> f64 {
         let mut sum = 0.0f64;
-        let mut n = 0usize;
+        let mut rows = 0usize;
         let mut start = 0;
         while start < seqs.len() {
             let end = (start + batch_size).min(seqs.len());
@@ -128,11 +128,17 @@ impl Trainer {
                     logits.softmax_cross_entropy_ids(&tgt).item() as f64
                 }
             };
-            sum += l;
-            n += 1;
+            // Weight by rows, not by chunk: averaging chunk means made the
+            // number depend on batch_size and let a short final chunk dominate.
+            sum += l * bs as f64;
+            rows += bs;
             start = end;
         }
-        sum / n.max(1) as f64
+        if rows == 0 {
+            f64::NAN
+        } else {
+            sum / rows as f64
+        }
     }
 
     /// Copies the trained weights into the outer (checkpoint) model.

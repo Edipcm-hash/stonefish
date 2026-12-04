@@ -13,6 +13,22 @@ use crate::tensor::Matrix;
 /// Is the GPU path available in this build?
 pub const HAS_CUDA: bool = cfg!(feature = "cuda");
 
+/// Can the GPU path actually run here?
+///
+/// Compile-time [`HAS_CUDA`] only says the code was built in; this asks the
+/// driver, cuBLAS and NVRTC whether they load. A missing CUDA toolkit on a
+/// machine with an NVIDIA driver must fall back to the CPU, not panic.
+pub fn has_cuda() -> bool {
+    #[cfg(feature = "cuda")]
+    {
+        crate::sys::dev::runtime_available()
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        false
+    }
+}
+
 #[cfg(feature = "cuda")]
 mod imp {
     use super::Matrix;
@@ -40,10 +56,14 @@ mod imp {
     fn blas() -> cublas::cublasHandle_t {
         BLAS.get_or_init(|| unsafe {
             let mut h: cublas::cublasHandle_t = std::ptr::null_mut();
-            cublas::check(
-                cublas::cublasCreate_v2().expect("cublasCreate")(&mut h),
-                "cublasCreate",
-            );
+            let create = cublas::cublasCreate_v2().unwrap_or_else(|| {
+                panic!(
+                    "cuBLAS is not installed: cublasCreate_v2 not found in {} \
+                     (install the CUDA runtime or run with --no-default-features)",
+                    "any of cublas64_13.dll / cublas64_12.dll"
+                )
+            });
+            cublas::check(create(&mut h), "cublasCreate");
             Blas(h)
         })
         .0
@@ -184,6 +204,9 @@ mod imp {
     /// `transfer` the H2D/D2H copies inside it. Without these hooks
     /// `test-gpt-profile` reported 0 ms for the two largest buckets.
     pub fn matmul_gpu(a: &Matrix, b: &Matrix) -> Matrix {
+        if !super::has_cuda() {
+            return a.matmul(b);
+        }
         let t_start = crate::profile::start();
         let t_up = std::time::Instant::now();
         let mut c = DevBuf::zeros(a.rows * b.cols);
@@ -213,6 +236,9 @@ mod imp {
 
     /// C = A*B^T (without materializing the transpose).
     pub fn matmul_bt_gpu(a: &Matrix, b: &Matrix) -> Matrix {
+        if !super::has_cuda() {
+            return a.matmul(&b.transpose());
+        }
         let mut c = DevBuf::zeros(a.rows * b.rows);
         let da = DevBuf::from_host(&a.data);
         let db = DevBuf::from_host(&b.data);
@@ -233,6 +259,9 @@ mod imp {
 
     /// C = A^T*B (without materializing the transpose).
     pub fn matmul_ta_gpu(a: &Matrix, b: &Matrix) -> Matrix {
+        if !super::has_cuda() {
+            return a.transpose().matmul(b);
+        }
         let mut c = DevBuf::zeros(a.cols * b.cols);
         let da = DevBuf::from_host(&a.data);
         let db = DevBuf::from_host(&b.data);

@@ -26,6 +26,38 @@ unsafe impl Sync for Ctx {}
 
 static CTX: OnceLock<Ctx> = OnceLock::new();
 
+/// Probe the CUDA stack without panicking: driver, then cuBLAS and NVRTC.
+///
+/// `HAS_CUDA` is a compile-time flag, so it cannot answer this: a machine can
+/// have the NVIDIA driver but no CUDA toolkit, which is exactly the common
+/// Windows case. Every runtime decision (trainer choice, matmul fallback,
+/// `help` output) must use this probe instead.
+pub fn runtime_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| unsafe {
+        let Some(init) = cuda::cuInit() else {
+            return false;
+        };
+        if init(0) != cuda::CUDA_SUCCESS {
+            return false;
+        }
+        let Some(get) = cuda::cuDeviceGet() else {
+            return false;
+        };
+        let mut dev: cuda::CUdevice = 0;
+        if get(&mut dev, 0) != cuda::CUDA_SUCCESS {
+            return false;
+        }
+        if super::cublas::cublasCreate_v2().is_none() {
+            return false;
+        }
+        if super::nvrtc::nvrtcCreateProgram().is_none() {
+            return false;
+        }
+        true
+    })
+}
+
 /// Create the context (on first call) and bind it to this thread.
 fn ctx() -> cuda::CUcontext {
     let c = CTX.get_or_init(|| unsafe {
