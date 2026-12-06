@@ -1,98 +1,103 @@
-# stonefish_ai v2.0 — Faz 0: doğrulama raporu (EVAL)
+# stonefish_ai v2.0 — Phase 0: verification report (EVAL)
 
-Tarih: 2026-12-04 · Donanım: RTX 5070 12 GB, i7 Ultra 265F, 32 GB DDR5-5600, Windows 11 25H2
-Ortam: CUDA 13.5.37 (`D:\NVIDIA\CUDA\13.5`), Rust 1.100.0, `cargo build --release` (varsayılan, `cuda`)
-Klon: `D:\work\stonefish`, `main` = `73fd0b4` (GitHub ile birebir), çalışma dalı `v2.0`
+English | [Türkçe](EVAL-Tr.md)
 
-## 1. Kullanılan artefaktlar
+Date: 2026-12-04 · Hardware: RTX 5070 12 GB, Core Ultra 7 265F, 32 GB DDR5-5600, Windows 11 25H2
+Environment: CUDA 13.5.37 (`D:\NVIDIA\CUDA\13.5`), Rust 1.100.0, `cargo build --release` (default, `cuda`)
+Clone: `main` = `73fd0b4` (identical to GitHub), working branch `v2.0`
 
-| Dosya | Kaynak | Boyut | SHA256 (ilk 16) |
+## 1. Artifacts used
+
+| File | Source | Size | SHA256 (first 16) |
 |---|---|---|---|
-| `stonefish_en.final.state` | HF `StonefishAI/stonefish-222m` | 889.328.828 B (848,1 MiB) | `2B545E7166443518` |
-| `data/en/tiny.bpe` | HF `StonefishAI/stonefish-222m` | 126,0 KB | `67DFBDD324A2106F` |
-| `data/en/tiny.txt` | HF `roneneldan/TinyStories` → `TinyStories-valid.txt` | 18,55 MB | `94E431816C4CCE81` |
-| `data/en/tiny.valid.bin` | `stonefish_ai en-tokenize data/en/tiny` | 4.041.031 token | — |
+| `stonefish_en.final.state` | HF `StonefishAI/stonefish-222m` | 889,328,828 B (848.1 MiB) | `2B545E7166443518` |
+| `data/en/tiny.bpe` | HF `StonefishAI/stonefish-222m` | 126.0 KB | `67DFBDD324A2106F` |
+| `data/en/tiny.txt` | HF `roneneldan/TinyStories` → `TinyStories-valid.txt` | 18.55 MB | `94E431816C4CCE81` |
+| `data/en/tiny.valid.bin` | `stonefish_ai en-tokenize data/en/tiny` | 4,041,031 tokens | — |
 
-## 2. Model kimliği doğrulandı
+## 2. Model identity verified
 
-`en-eval` başlığı state dosyasından okuyor:
+`en-eval` reads the header from the state file:
 
 ```
 Model: d=1024, layers=16, heads=8, ctx=512, vocab=16384 (step 62483)
 ```
 
-Model kartındaki 222.331.904 parametre, 16 katman / 1024 genişlik / 8 kafa / 512 bağlam /
-16.384 sözlük ile birebir uyuşuyor. SwiGLU hidden = `swiglu_hidden(1024) = 2816` (kartta
-da 2816) — mimari iddiası doğru.
+That matches the model card exactly: 222,331,904 parameters, 16 layers / 1024 width /
+8 heads / 512 context / 16,384 vocabulary. SwiGLU hidden = `swiglu_hidden(1024) = 2816`
+(the card says 2816) — the architecture claim is correct.
 
-## 3. README sayıları: birebir tutuyor — ama sadece 8 batch'te
+## 3. README numbers reproduce — but only on 8 batches
 
-`en-eval <batches> data/en/tiny stonefish_en.final.state` (batch = 8 × 512 = 4.096 token):
+`en-eval <batches> data/en/tiny stonefish_en.final.state` (batch = 8 × 512 = 4,096 tokens):
 
-| batch | Örneklenen token | val loss | ppl | BPC |
+| batches | sampled tokens | val loss | ppl | BPC |
 |---|---|---|---|---|
-| 2 | 8.192 | 1,8025 | 6,07 | 0,5404 |
-| **8** | **32.768** | **2,0227** | **7,56** | **0,6064** |
-| 32 | 131.072 | 2,2707 | 9,69 | 0,6807 |
-| 128 | 524.288 | 2,3454 | 10,44 | 0,7031 |
-| 500 (tümü ≈) | 2.048.000 | 2,3258 | 10,23 | 0,6972 |
+| 2 | 8,192 | 1.8025 | 6.07 | 0.5404 |
+| **8** | **32,768** | **2.0227** | **7.56** | **0.6064** |
+| 32 | 131,072 | 2.2707 | 9.69 | 0.6807 |
+| 128 | 524,288 | 2.3454 | 10.44 | 0.7031 |
+| 500 (≈ all) | 2,048,000 | 2.3258 | 10.23 | 0.6972 |
 
-**8 batch satırı README'deki iddianın tam kendisi** (2.0227 / 7.56 / 0.6064). Yani sayı
-uydurma değil, üretilebilir. Ancak:
+**The 8-batch row is exactly the README claim** (2.0227 / 7.56 / 0.6064), so the number
+is not invented — it is reproducible. But:
 
-1. **Doğrulama setinin tamamı 2.33 nat/token**, 8 batch'lik dilim ise 2.02. Fark 0,30 nat
-   (%15 BPC) — doğrulama seti karıştırılmadığı için ilk 32 bin token seçilmiş gibi kolay.
-2. README'nin kendi önerdiği komut da `en-eval 8 ...` — yani belgelenen sayı, 4,04 M token'lık
-   setin %0,8'lik baş kısmından geliyor ve **iyimser**.
-3. `BPC` tanımı `chars/token`'a bağlı: bu sette 4,812 (18,55 MB / 4,04 M token). BPC'yi
-   başka bir korpusta raporlarken bu tabanın yazılması şart.
+1. **The full validation set is 2.33 nat/token**, while the 8-batch slice is 2.02 — a
+   0.30 nat (15% BPC) gap. The validation set is not shuffled, so the first 32k tokens
+   happen to be easier.
+2. The command the README itself documents is `en-eval 8 ...`, i.e. the headline number
+   comes from 0.8% of the 4.04 M-token set and is **optimistic**.
+3. `BPC` depends on chars/token: 4.812 here (18.55 MB / 4.04 M tokens). Any BPC claim
+   must state that basis.
 
-**Öneri (Faz 1):** `en-eval` tüm seti (veya sabit tohumlu rastgele örneklemi) varsayılan
-alsın, "evaluated X of Y tokens (Z %)" yazsın; README'de hem 8-batch hem tam-set sayısı
-birlikte verilsin. Ayrıca doğrulama seti karıştırılmalı (`fill_pair` rastgele pencere).
+**Recommendation (Phase 1):** make `en-eval` default to the full set (or a seeded
+random sample) and print "evaluated X of Y tokens (Z%)"; report both numbers in the
+README; shuffle the validation windows.
 
-## 4. Hız iddiaları
+## 4. Throughput claims
 
-| Ölçüm | README | Bu makinede | Durum |
+| Measurement | README | This machine | Status |
 |---|---|---|---|
-| Eğitim (222M, batch 4×accum 16, ctx 512) | 10.772 tok/s | **10.561 tok/s** (`bench`, 3.103 ms/adım) | ✅ |
-| Değerlendirme (forward) | — | 20.794 tok/s (batch 8×512) | — |
-| Demo (1,78 M model, GPU) | — | 392.051 tok/s eğitim | ✅ (tutarlı) |
-| Demo (CPU, `--no-default-features`) | "3 tok/s" | 5.324 tok/s (küçük model) | ✅ (farklı model boyutu) |
+| Training (222 M, batch 4×accum 16, ctx 512) | 10,772 tok/s | **10,561 tok/s** (`bench`, 3.103 ms/step) | ✅ |
+| Evaluation (forward) | — | 20,794 tok/s (batch 8×512) | — |
+| Demo (1.78 M model, GPU) | — | 392,051 tok/s training | ✅ consistent |
+| Demo (CPU, `--no-default-features`) | "3 tok/s" | 5,324 tok/s (small model) | ✅ different model size |
 | FFI self-test | — | sm_120, NVRTC 36 ms, cuBLAS max diff 0 | ✅ |
-| Testler | 75 | 75/75 geçti | ✅ |
-| Clippy | temiz | `-D warnings` temiz | ✅ |
+| Tests | 75 | 75/75 passed | ✅ |
+| Clippy | clean | `-D warnings` clean | ✅ |
 
-`bench`'in ölçtüğü 32.768 token/adım *forward* işidir; gradyanların yalnızca son
-micro-batch'ten geldiği gerçeği için bkz. REVIEW.md P0-1 — yani "10.561 tok/s" doğru bir
-*işlem* hızı, ama eğitilen model bu token'ların 1/16'sını görüyor.
+`bench` measures 32,768 *forward* tokens per step; for the fact that gradients only came
+from the last micro-batch see REVIEW P0-1 — "10,561 tok/s" is a real *throughput*
+number, but the trained model saw 1/16 of those tokens.
 
-## 5. HF model kartındaki komutlar çalışmıyor
+## 5. The HF model-card commands do not run
 
-Model kartı: "`stonefish_en.final.state` ve `data/en/tiny.bpe`'yi yerine koy, sonra
-`cargo run --release -- en-gen "Once upon a time" 150 0.8`".
+The model card says: "put `stonefish_en.final.state` and `data/en/tiny.bpe` in place,
+then `cargo run --release -- en-gen "Once upon a time" 150 0.8`".
 
-Gerçek: `en-gen` CUDA yolunda state adını `stonefish_en.state` olarak sabitliyor
-(`main.rs:1353`). Dosya `stonefish_en.final.state` olduğu için:
+Reality: the CUDA `en-gen` hard-codes the state name `stonefish_en.state`
+(`main.rs:1353`). With the released file name:
 
 ```
 thread 'main' panicked at src\en_train.rs:490:38: could not read the state: Os { code: 2 ... }
 ```
 
-Aynı hata `en-eval` için de geçerli: varsayılan state `stonefish_en.state` (`main.rs:1323`).
-README §2'deki `en-eval 8 data/en/tiny` komutu da bu yüzden exit 101 veriyor.
+The same applies to `en-eval`, whose default state is `stonefish_en.state`
+(`main.rs:1323`), so the README §2 command `en-eval 8 data/en/tiny` also exited 101.
 
-Ayrıca `en-tokenize`'ın bastığı öneri ters sırada (`probe.rs:57`):
-`en-eval <prefix> <state> <n>` — oysa ayrıştırıcı `en-eval <batches> <corpus> <state>`
-(`main.rs:1315-1323`). Öneriyi birebir uygulayan kullanıcı BPE hatası alıyor.
+In addition, the suggestion printed by `en-tokenize` had the arguments reversed
+(`probe.rs:57`): it printed `en-eval <prefix> <state> <n>` while the parser expects
+`en-eval <batches> <corpus> <state>` (`main.rs:1315-1323`). Following it verbatim gave a
+BPE error.
 
-## 6. Sonuç
+## 6. Conclusion
 
-- İddia edilen **mimari, ağırlıklar, testler ve hız** doğrulandı.
-- İddia edilen **BPC/perplexity**, yalnızca 8 batch'lik dilimde doğrulandı; tüm doğrulama
-  setinde sonuç daha kötü (2,3258 / 10,23 / 0,6972).
-- HF kartındaki ve README'deki **en-gen/en-eval komutları, olduğu gibi çalışmıyor**.
-- Eğitimin kendisinde ciddi bir kusur var: **gradyan birikimi çalışmıyor** (REVIEW.md P0-1),
-  bu da yayınlanan modelin 2,05 B token'ın 1/16'sıyla (≈128 M token) eğitildiği anlamına
-  gelir. Bu, v2.0'ın en büyük fırsatı: düzeltilince aynı donanımda çok daha iyi bir model
-  çıkabilir.
+- The claimed **architecture, weights, tests and throughput** were verified.
+- The claimed **BPC/perplexity** reproduces only on the 8-batch slice; the full
+  validation set is worse (2.3258 / 10.23 / 0.6972).
+- The **`en-gen`/`en-eval` commands** in the model card and the README did not run as
+  written.
+- Training itself had a serious defect: **gradient accumulation did nothing**
+  (REVIEW P0-1), which means the released model was trained on 1/16 of the 2.05 B
+  tokens (≈128 M). That is v2.0's biggest opportunity: fixed, the same hardware can
+  produce a substantially better model.

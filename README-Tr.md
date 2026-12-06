@@ -43,11 +43,11 @@ yükleyicisi. CUDA yoksa `--no-default-features` her şeyi CPU'da çalıştırı
 
 BPC satırlarının değişmemesi bilinçli: v2.0 *kodun nasıl eğittiğini ve çalıştığını*
 düzeltiyor, yayınlanan ağırlıkları değiştirmiyor. Sayılar ve komutlar:
-[docs/v2/BENCH.md](docs/v2/BENCH.md).
+[docs/v2/BENCH-Tr.md](docs/v2/BENCH-Tr.md).
 
 Yayınlanan ağacın incelemesi üç eğitim hatası ve birkaç çökme yolu buldu; hepsi
-düzeltildi ve regresyon testleriyle kilitlendi (ayrıntı: [REVIEW](docs/v2/REVIEW.md),
-[ölçümler](docs/v2/BENCH.md), [iddia doğrulama](docs/v2/EVAL.md)):
+düzeltildi ve regresyon testleriyle kilitlendi (ayrıntı: [REVIEW](docs/v2/REVIEW-Tr.md),
+[ölçümler](docs/v2/BENCH-Tr.md), [iddia doğrulama](docs/v2/EVAL-Tr.md)):
 
 - **Gradyan birikimi çalışmıyordu** — parametre gradyanı üreten sekiz GEMM `beta = 0`
   ile yazıyordu, yani `en-train`'deki 16 micro-batch'in 15'i atılıyordu. Yayınlanan
@@ -91,7 +91,7 @@ düzeltildi ve regresyon testleriyle kilitlendi (ayrıntı: [REVIEW](docs/v2/REV
 - **İngilizce yazma** — 222,3 M parametre, tam olarak bir epoch = 2,05 B token.
 - **Kendini ölçme** — ilk 8 doğrulama batch'inde BPC 0.6064 (32 bin token, belgelenen
   komut); **tam 2,05 M token'lık doğrulama setinde BPC 0.6972**. Manşet sayı küçük ve
-  kolay bir dilim — bkz. [docs/v2/EVAL.md](docs/v2/EVAL.md).
+  kolay bir dilim — bkz. [docs/v2/EVAL-Tr.md](docs/v2/EVAL-Tr.md).
 - **KV-cache ile üretim** — 512 token bağlam, temperature/top-k, O(n) üretim.
 - **GPU'da eğitim** — cihazda kalıcı, 10.772 tok/s.
 - **Devam etme** — yapılandırma ve sözlük checkpoint içinde, atomik yazma.
